@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # DevPanel
 
 Painel nativo para Linux (GTK4 + libadwaita) que controla os servidores npm dos seus
@@ -141,3 +142,6 @@ python3 -m unittest discover -s tests -v
 Cobrem configuração, detecção de gerenciador/scripts, extração de URL, varredura de
 projetos, criação do scaffold e o ciclo completo do runner com um servidor Node real
 (iniciar, pausar, retomar, reiniciar e parar).
+=======
+# dev.panel
+>>>>>>> 06057e2449bdef418fc20565690060024c88243a
