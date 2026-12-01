@@ -497,7 +497,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
                 "Painel enxuto para controlar serviços npm de projetos web: "
                 "iniciar, pausar, reiniciar, parar e ver a saída em tempo real."
             ),
-            developers=["Vértice 3D", "Maruk.Xyz (maruk.xyz@gmail.com)"],
+            developers=["Maruk", "maruk.xyz@gmail.com"],
         )
         about.present()
 
