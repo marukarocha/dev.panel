@@ -1,0 +1,185 @@
+/* DevPanel — estilo (GTK4 / libadwaita) */
+
+window.devpanel {
+  background-color: @window_bg_color;
+}
+
+.brand-title {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.brand-sub {
+  font-size: 0.78em;
+  opacity: 0.6;
+}
+
+.page-title {
+  font-size: 1.5em;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.muted {
+  opacity: 0.62;
+}
+
+.tiny {
+  font-size: 0.8em;
+}
+
+.stat-card {
+  background-color: @card_bg_color;
+  border: 1px solid alpha(@borders, 0.55);
+  border-radius: 16px;
+  padding: 12px 16px;
+}
+
+.stat-value {
+  font-size: 1.8em;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.stat-label {
+  font-size: 0.8em;
+  opacity: 0.65;
+}
+
+.card {
+  background-color: @card_bg_color;
+  border: 1px solid alpha(@borders, 0.55);
+  border-radius: 18px;
+}
+
+.card:hover {
+  border-color: alpha(@window_fg_color, 0.18);
+}
+
+.service-name {
+  font-weight: 700;
+  font-size: 1.04em;
+}
+
+.service-sub {
+  font-size: 0.85em;
+  opacity: 0.6;
+}
+
+.status-dot {
+  font-size: 11px;
+  padding: 0 2px;
+}
+
+.dot-running {
+  color: #2ec27e;
+}
+.dot-starting {
+  color: #3584e4;
+}
+.dot-paused {
+  color: #f5c211;
+}
+.dot-off {
+  color: alpha(@window_fg_color, 0.35);
+}
+.dot-failed {
+  color: #e01b24;
+}
+
+.pill {
+  border-radius: 999px;
+  padding: 1px 10px;
+  font-size: 0.76em;
+  font-weight: 700;
+}
+
+.pill-on {
+  background-color: alpha(#2ec27e, 0.16);
+  color: #2ec27e;
+}
+.pill-starting {
+  background-color: alpha(#3584e4, 0.16);
+  color: #3584e4;
+}
+.pill-paused {
+  background-color: alpha(#f5c211, 0.18);
+  color: #d89b00;
+}
+.pill-off {
+  background-color: alpha(@window_fg_color, 0.08);
+  color: alpha(@window_fg_color, 0.62);
+}
+.pill-failed {
+  background-color: alpha(#e01b24, 0.16);
+  color: #e01b24;
+}
+
+.icon-button {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 999px;
+}
+
+.icon-button.small {
+  min-width: 26px;
+  min-height: 26px;
+}
+
+.console-frame {
+  background-color: #14161b;
+  border-radius: 12px;
+}
+
+.console-head {
+  color: #9aa3b2;
+}
+
+textview.console {
+  background-color: transparent;
+}
+
+textview.console text {
+  background-color: #14161b;
+  color: #d8dee9;
+  font-family: "DejaVu Sans Mono", "Roboto Mono", monospace;
+  font-size: 0.86em;
+  padding: 8px 12px;
+}
+
+textview.console text selection {
+  background-color: #3584e4;
+  color: #ffffff;
+}
+
+.url-click {
+  color: #3584e4;
+}
+
+.empty-hint {
+  font-size: 0.85em;
+  opacity: 0.6;
+}
+
+.badge-count {
+  background-color: alpha(@window_fg_color, 0.08);
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 0.8em;
+  font-weight: 600;
+  opacity: 0.8;
+}
+
+.stat-value.stat-on {
+  color: #2ec27e;
+}
+.stat-value.stat-paused {
+  color: #e5a50a;
+}
+.stat-value.stat-off {
+  color: alpha(@window_fg_color, 0.55);
+}
+.stat-value:disabled {
+  color: alpha(@window_fg_color, 0.35);
+}
