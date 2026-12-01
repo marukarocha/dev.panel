@@ -106,6 +106,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
         head_text = Gtk.Box(
             orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True
         )
+        
         title_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         head_title = Gtk.Label(label="Serviços", xalign=0, css_classes=["page-title"])
         self.count_badge = Gtk.Label(
@@ -113,6 +114,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
         )
         title_line.append(head_title)
         title_line.append(self.count_badge)
+        
         head_sub = Gtk.Label(
             label="Inicie, pause e acompanhe os servidores npm dos seus projetos.",
             xalign=0,
@@ -127,8 +129,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
         detect_content.append(Gtk.Image.new_from_icon_name("system-search-symbolic"))
         detect_content.append(Gtk.Label(label="Detectar"))
         detect_button.set_child(detect_content)
-        detect_button.connect("clicked", lambda *_: self._open_detect_dialog())
-        detect_button.set_tooltip_text("Procurar projetos npm em uma pasta")
+
         head_row.append(head_text)
         head_row.append(detect_button)
 
@@ -496,7 +497,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
                 "Painel enxuto para controlar serviços npm de projetos web: "
                 "iniciar, pausar, reiniciar, parar e ver a saída em tempo real."
             ),
-            developers=["Vértice 3D"],
+            developers=["Vértice 3D", "Maruk.Xyz (maruk.xyz@gmail.com)"],
         )
         about.present()
 
