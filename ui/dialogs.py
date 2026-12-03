@@ -1,4 +1,4 @@
-"""Diálogos: adicionar/editar serviço e detectar projetos existentes."""
+"""Diálogos: adicionar/editar serviço, notas protegidas e detecção de projetos."""
 
 from __future__ import annotations
 
@@ -16,10 +16,35 @@ from core import npm
 from core.discover import scan_projects
 from core.scaffold import create_node_project
 from core.store import Service
+from core.vault import MIN_PASSWORD, Vault
 
 
 def toast(overlay: Adw.ToastOverlay, message: str) -> None:
     overlay.add_toast(Adw.Toast.new(message))
+
+
+def _default_scan_root(window) -> str:
+    """Pasta inicial da detecção: o ancestral comum dos serviços cadastrados."""
+    try:
+        paths = [
+            os.path.realpath(service.path)
+            for service in window.store.services
+            if service.path and os.path.isdir(service.path)
+        ]
+    except Exception:
+        paths = []
+    if not paths:
+        return os.getcwd()
+    if len(paths) == 1:
+        return os.path.dirname(paths[0])
+    try:
+        common = os.path.commonpath(paths)
+    except ValueError:
+        return os.path.dirname(paths[0])
+    home = os.path.expanduser("~")
+    if common in ("/", home):
+        return os.path.dirname(paths[0])
+    return common
 
 
 class ServiceEditor(Adw.Dialog):
@@ -36,6 +61,7 @@ class ServiceEditor(Adw.Dialog):
         self._manager = "npm"
         self._create_parent = ""
         self._cmd_path = service.path if (service and service.kind == "command") else ""
+        self._notes_loaded = False
 
         self.set_title("Editar serviço" if service else "Novo serviço")
         self.set_content_width(760)
@@ -59,50 +85,25 @@ class ServiceEditor(Adw.Dialog):
         self.stack = Adw.ViewStack()
         if service is not None and service.kind == "command":
             self.stack.add_titled_with_icon(
-                self._build_command_page(),
-                "command",
-                "Comando",
-                "utilities-terminal-symbolic",
+                self._build_command_page(), "command", "Comando", "utilities-terminal-symbolic"
             )
-            self.stack.add_titled_with_icon(
-                self._build_notes_page(),
-                "notes",
-                "Notas",
-                "document-edit-symbolic",
-            )
-            header.set_title_widget(Adw.WindowTitle(title="Editar serviço"))
         else:
             self.stack.add_titled_with_icon(
-                self._build_existing_page(),
-                "existing",
-                "Projeto existente",
-                "folder-symbolic",
-            )
-            self.stack.add_titled_with_icon(
-                self._build_notes_page(),
-                "notes",
-                "Notas",
-                "document-edit-symbolic",
+                self._build_existing_page(), "existing", "Projeto", "folder-symbolic"
             )
             if service is None:
                 self.stack.add_titled_with_icon(
-                    self._build_create_page(),
-                    "create",
-                    "Criar do zero",
-                    "list-add-symbolic",
+                    self._build_create_page(), "create", "Criar do zero", "list-add-symbolic"
                 )
                 self.stack.add_titled_with_icon(
-                    self._build_command_page(),
-                    "command",
-                    "Comando",
-                    "utilities-terminal-symbolic",
+                    self._build_command_page(), "command", "Comando", "utilities-terminal-symbolic"
                 )
-                switcher = Adw.ViewSwitcher(
-                    stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE
-                )
-                header.set_title_widget(switcher)
-            else:
-                header.set_title_widget(Adw.WindowTitle(title="Editar serviço"))
+        self.stack.add_titled_with_icon(
+            self._build_notes_page(), "notes", "Notas", "dialog-password-symbolic"
+        )
+        header.set_title_widget(
+            Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
+        )
 
         toolbar.add_top_bar(header)
         toolbar.set_content(self.stack)
@@ -121,6 +122,13 @@ class ServiceEditor(Adw.Dialog):
                 self.name_row.set_text(service.name)
                 self.port_row.set_value(service.port)
                 self.args_row.set_text(service.args)
+
+        self.connect("closed", self._on_closed)
+
+    def _on_closed(self, *_):
+        vault = getattr(self.window_ref, "vault", None)
+        if vault is not None:
+            vault.lock()
 
     # --------------------------------------------------------------- existente
     def _build_existing_page(self) -> Gtk.Widget:
@@ -288,14 +296,6 @@ class ServiceEditor(Adw.Dialog):
         self.create_hint.set_subtitle(text)
 
     # --------------------------------------------------------------- comando
-    def _build_notes_page(self) -> Gtk.Widget:
-        page = Adw.PreferencesPage()
-        group = Adw.PreferencesGroup(title="Notas e Credenciais")
-        self.notes_row = Adw.EntryRow(title="Notas/Senhas")
-        group.add(self.notes_row)
-        page.add(group)
-        return page
-
     def _build_command_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
@@ -345,38 +345,147 @@ class ServiceEditor(Adw.Dialog):
         if not self.cmd_name_row.get_text().strip():
             self.cmd_name_row.set_text(os.path.basename(path.rstrip("/")) or "Comando")
 
-    def _save_command(self) -> None:
-        path = self._cmd_path
-        if not path or not os.path.isdir(path):
-            toast(self.toast_overlay, "Escolha a pasta de trabalho.")
-            return
-        command = self.cmd_entry.get_text().strip()
-        if not command:
-            toast(self.toast_overlay, "Informe o comando a executar.")
-            return
-        name = self.cmd_name_row.get_text().strip() or os.path.basename(path.rstrip("/")) or "Comando"
-        if self.service:
-            service = Service(
-                id=self.service.id,
-                name=name,
-                path=path,
-                script="",
-                port=int(self.cmd_port_row.get_value()),
-                kind="command",
-                command=command,
-                created_at=self.service.created_at,
+    # ---------------------------------------------------------------- notas
+    def _build_notes_page(self) -> Gtk.Widget:
+        scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        box = Gtk.Box(
+            orientation=Gtk.Orientation.VERTICAL,
+            spacing=12,
+            margin_top=18,
+            margin_bottom=18,
+            margin_start=18,
+            margin_end=18,
+        )
+
+        title = Gtk.Label(label="Notas e credenciais", xalign=0, css_classes=["page-title"])
+        desc = Gtk.Label(
+            label=(
+                "Senhas de banco, chaves de API e anotações. O conteúdo fica cifrado "
+                "com a senha do DevPanel e só aparece depois de desbloquear."
+            ),
+            xalign=0,
+            wrap=True,
+            css_classes=["muted"],
+        )
+        box.append(title)
+        box.append(desc)
+
+        self.notes_status = Gtk.Label(xalign=0, wrap=True, css_classes=["muted"])
+        box.append(self.notes_status)
+
+        frame = Gtk.Box(css_classes=["notes-frame"], vexpand=True, hexpand=True)
+        self.notes_text = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            css_classes=["notes-text"],
+            top_margin=8,
+            bottom_margin=8,
+            left_margin=10,
+            right_margin=10,
+        )
+        self.notes_text.set_sensitive(False)
+        self.notes_text.set_hexpand(True)
+        self.notes_text.set_vexpand(True)
+        inner = Gtk.ScrolledWindow(
+            vexpand=True,
+            hexpand=True,
+            hscrollbar_policy=Gtk.PolicyType.NEVER,
+        )
+        inner.set_child(self.notes_text)
+        frame.append(inner)
+        frame.set_size_request(-1, 220)
+        box.append(frame)
+
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        actions.set_halign(Gtk.Align.START)
+        self.notes_unlock_btn = Gtk.Button(label="Desbloquear", css_classes=["suggested-action"])
+        self.notes_unlock_btn.connect("clicked", self._on_notes_unlock)
+        self.notes_lock_btn = Gtk.Button(label="Bloquear", css_classes=["flat"])
+        self.notes_lock_btn.connect("clicked", self._on_notes_lock)
+        actions.append(self.notes_unlock_btn)
+        actions.append(self.notes_lock_btn)
+        box.append(actions)
+
+        scroller.set_child(box)
+        self._refresh_notes_ui()
+        return scroller
+
+    def _vault(self) -> Vault | None:
+        return getattr(self.window_ref, "vault", None)
+
+    def _refresh_notes_ui(self) -> None:
+        vault = self._vault()
+        buffer = self.notes_text.get_buffer()
+        if vault is None or not vault.available:
+            self.notes_status.set_label(
+                "Criptografia indisponível neste sistema (instale o pacote 'cryptography')."
             )
-        else:
-            service = Service(
-                name=name,
-                path=path,
-                script="",
-                port=int(self.cmd_port_row.get_value()),
-                kind="command",
-                command=command,
+            self.notes_unlock_btn.set_visible(False)
+            self.notes_lock_btn.set_visible(False)
+            self.notes_text.set_sensitive(False)
+            return
+        if not vault.exists:
+            self.notes_status.set_label(
+                "Defina uma senha para proteger as notas. Sem ela, o conteúdo não pode ser lido."
             )
-        self.on_save(service)
-        self.close()
+            self.notes_unlock_btn.set_label("Criar senha")
+            self.notes_unlock_btn.set_visible(True)
+            self.notes_lock_btn.set_visible(False)
+            self.notes_text.set_sensitive(False)
+            buffer.set_text("")
+            self._notes_loaded = False
+            return
+        if vault.unlocked:
+            self.notes_status.set_label("Notas desbloqueadas nesta janela.")
+            self.notes_unlock_btn.set_visible(False)
+            self.notes_lock_btn.set_visible(True)
+            self.notes_text.set_sensitive(True)
+            if not self._notes_loaded:
+                text = ""
+                if self.service is not None:
+                    try:
+                        text = vault.get_notes(self.service.id)
+                    except RuntimeError:
+                        text = ""
+                buffer.set_text(text)
+                self._notes_loaded = True
+            return
+        self.notes_status.set_label(
+            "Conteúdo protegido. Desbloqueie com a senha do DevPanel para visualizar ou editar."
+        )
+        self.notes_unlock_btn.set_label("Desbloquear")
+        self.notes_unlock_btn.set_visible(True)
+        self.notes_lock_btn.set_visible(False)
+        self.notes_text.set_sensitive(False)
+        self.notes_text.set_hexpand(True)
+        self.notes_text.set_vexpand(True)
+        buffer.set_text("")
+        self._notes_loaded = False
+
+    def _on_notes_unlock(self, *_):
+        vault = self._vault()
+        if vault is None:
+            return
+        mode = "unlock" if vault.exists else "create"
+        dialog = PasswordDialog(self.window_ref, vault, mode, self._after_unlock)
+        dialog.present(self.window_ref)
+
+    def _after_unlock(self) -> None:
+        self._notes_loaded = False
+        self._refresh_notes_ui()
+
+    def _on_notes_lock(self, *_):
+        vault = self._vault()
+        if vault is not None:
+            vault.lock()
+        self._notes_loaded = False
+        self._refresh_notes_ui()
+
+    def _notes_for_save(self) -> str | None:
+        vault = self._vault()
+        if vault is None or not vault.unlocked:
+            return None
+        buffer = self.notes_text.get_buffer()
+        return buffer.get_text(buffer.get_start_iter(), buffer.get_end_iter(), True)
 
     # ---------------------------------------------------------------- pasta
     def _open_folder_dialog(self, callback, start: str = "") -> None:
@@ -427,7 +536,6 @@ class ServiceEditor(Adw.Dialog):
                 script=script,
                 port=int(self.port_row.get_value()),
                 args=self.args_row.get_text().strip(),
-                notes=self.notes_row.get_text().strip(),
                 created_at=self.service.created_at,
             )
         else:
@@ -438,7 +546,7 @@ class ServiceEditor(Adw.Dialog):
                 port=int(self.port_row.get_value()),
                 args=self.args_row.get_text().strip(),
             )
-        self.on_save(service)
+        self.on_save(service, self._notes_for_save())
         self.close()
 
     def _save_new_project(self) -> None:
@@ -468,7 +576,115 @@ class ServiceEditor(Adw.Dialog):
             script="dev",
             port=int(self.create_port_row.get_value()),
         )
-        self.on_save(service)
+        self.on_save(service, self._notes_for_save())
+        self.close()
+
+    def _save_command(self) -> None:
+        path = self._cmd_path
+        if not path or not os.path.isdir(path):
+            toast(self.toast_overlay, "Escolha a pasta de trabalho.")
+            return
+        command = self.cmd_entry.get_text().strip()
+        if not command:
+            toast(self.toast_overlay, "Informe o comando a executar.")
+            return
+        name = self.cmd_name_row.get_text().strip() or os.path.basename(path.rstrip("/")) or "Comando"
+        if self.service:
+            service = Service(
+                id=self.service.id,
+                name=name,
+                path=path,
+                script="",
+                port=int(self.cmd_port_row.get_value()),
+                kind="command",
+                command=command,
+                created_at=self.service.created_at,
+            )
+        else:
+            service = Service(
+                name=name,
+                path=path,
+                script="",
+                port=int(self.cmd_port_row.get_value()),
+                kind="command",
+                command=command,
+            )
+        self.on_save(service, self._notes_for_save())
+        self.close()
+
+
+class PasswordDialog(Adw.Dialog):
+    """Cria ou pede a senha do cofre de notas."""
+
+    def __init__(self, parent, vault: Vault, mode: str = "unlock", on_success=None):
+        super().__init__()
+        self.vault = vault
+        self.mode = mode
+        self.on_success = on_success
+
+        self.set_title("Senha do DevPanel")
+        self.set_content_width(440)
+        self.set_content_height(360)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_show_end_title_buttons(False)
+        cancel = Gtk.Button(label="Cancelar", css_classes=["flat"])
+        cancel.connect("clicked", lambda *_: self.close())
+        confirm = Gtk.Button(
+            label="Criar senha" if mode == "create" else "Desbloquear",
+            css_classes=["suggested-action"],
+        )
+        confirm.connect("clicked", self._on_confirm)
+        header.pack_start(cancel)
+        header.pack_end(confirm)
+
+        page = Adw.PreferencesPage()
+        if mode == "create":
+            group = Adw.PreferencesGroup(
+                title="Criar senha",
+                description=(
+                    f"Mínimo de {MIN_PASSWORD} caracteres. Sem ela, as notas ficam "
+                    "inacessíveis — não há recuperação."
+                ),
+            )
+        else:
+            group = Adw.PreferencesGroup(title="Desbloquear notas")
+        self.pw_row = Adw.PasswordEntryRow(title="Senha")
+        group.add(self.pw_row)
+        if mode == "create":
+            self.pw2_row = Adw.PasswordEntryRow(title="Confirmar senha")
+            group.add(self.pw2_row)
+        page.add(group)
+
+        toolbar.add_top_bar(header)
+        toolbar.set_content(page)
+        self.toast_overlay.set_child(toolbar)
+        self.set_child(self.toast_overlay)
+        self.pw_row.grab_focus()
+
+    def _on_confirm(self, *_):
+        password = self.pw_row.get_text()
+        if self.mode == "create":
+            if len(password) < MIN_PASSWORD:
+                toast(self.toast_overlay, f"A senha precisa ter ao menos {MIN_PASSWORD} caracteres.")
+                return
+            if password != self.pw2_row.get_text():
+                toast(self.toast_overlay, "As senhas não conferem.")
+                return
+            try:
+                self.vault.create(password)
+            except (OSError, ValueError, RuntimeError) as exc:
+                toast(self.toast_overlay, f"Erro ao criar o cofre: {exc}")
+                return
+        else:
+            if not self.vault.unlock(password):
+                toast(self.toast_overlay, "Senha incorreta.")
+                self.pw_row.grab_focus()
+                return
+        if self.on_success is not None:
+            self.on_success()
         self.close()
 
 
@@ -481,7 +697,7 @@ class DetectDialog(Adw.Dialog):
         self.on_add = on_add
         self._existing = {os.path.realpath(p) for p in existing_paths}
         self._rows: list[tuple] = []
-        self._root = os.environ.get("DEVPANEL_SCAN_ROOT") or os.getcwd()
+        self._root = os.environ.get("DEVPANEL_SCAN_ROOT") or _default_scan_root(window)
         self._scan_token = 0
 
         self.set_title("Adicionar projetos detectados")
@@ -541,7 +757,6 @@ class DetectDialog(Adw.Dialog):
 
         self._start_scan()
 
-    # ------------------------------------------------------------------ varredura
     def _choose_root(self, *_):
         dialog = Gtk.FileDialog(title="Pasta para procurar projetos", modal=True)
         if os.path.isdir(self._root):
@@ -610,30 +825,3 @@ class DetectDialog(Adw.Dialog):
             return
         self.on_add(services)
         self.close()
-
-class PasswordDialog(Adw.Dialog):
-    def __init__(self, parent, callback):
-        super().__init__(transient_for=parent, modal=True)
-        self.set_title("Confirmação de Senha")
-        self.callback = callback
-        
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
-        box.append(Gtk.Label(label="Digite a senha para continuar:"))
-        
-        self.entry = Adw.PasswordEntryRow(title="Senha")
-        box.append(self.entry)
-        
-        btn = Gtk.Button(label="Confirmar", css_classes=["suggested-action"])
-        btn.connect("clicked", self._on_confirm)
-        box.append(btn)
-        
-        self.set_child(box)
-
-    def _on_confirm(self, _):
-        # Aqui você implementaria a validação real (ex: comparar com um hash)
-        password = self.entry.get_text()
-        if password == "1234": # Exemplo simples, deve ser melhorado
-            self.callback(True)
-            self.close()
-        else:
-            self.entry.add_css_class("error")

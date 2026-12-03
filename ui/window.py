@@ -21,9 +21,19 @@ from core.runner import (
     RUNNING,
     STARTING,
     STOPPED,
+    STOPPING,
     ServiceRunner,
 )
+from core.procs import find_running_for_services
+from core.state import (
+    clear_running,
+    load_running,
+    pid_alive,
+    read_cmdline,
+    save_running,
+)
 from core.store import Service, Store
+from core.vault import Vault
 
 from .cards import ServiceCard
 from .dialogs import DetectDialog, ServiceEditor
@@ -39,6 +49,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
 
         self.store = Store()
         self.store.load()
+        self.vault = Vault()
         self.runners: dict[str, ServiceRunner] = {}
         self.cards: dict[str, ServiceCard] = {}
         self._closing = False
@@ -48,6 +59,8 @@ class DevPanelWindow(Adw.ApplicationWindow):
 
         for service in self.store.services:
             self._create_card(service)
+        self._restore_running()
+        self._recover_running(quiet=True)
         self._refresh_summary()
 
         GLib.timeout_add_seconds(10, self._tick)
@@ -203,6 +216,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
         running = Gio.Menu()
         running.append("Iniciar todos", "win.start-all")
         running.append("Parar todos", "win.stop-all")
+        running.append("Recuperar serviços em execução", "win.recover")
         menu.append_section(None, running)
 
         other = Gio.Menu()
@@ -217,6 +231,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
             ("new", None, lambda *_: self._open_new_dialog()),
             ("detect", None, lambda *_: self._open_detect_dialog()),
             ("start-all", None, self._on_start_all),
+            ("recover", None, self._on_recover),
             ("stop-all", None, self._on_stop_all),
             ("about", None, self._on_about),
             ("quit", None, lambda *_: self.close()),
@@ -252,6 +267,8 @@ class DevPanelWindow(Adw.ApplicationWindow):
         self.list_box.append(card)
 
     def _on_runner_event(self, service_id: str, kind: str, payload) -> bool:
+        if self._closing:
+            return False
         card = self.cards.get(service_id)
         if card is None:
             return False
@@ -296,6 +313,8 @@ class DevPanelWindow(Adw.ApplicationWindow):
         self.empty_box.set_visible(total == 0)
 
     def _tick(self) -> bool:
+        if self._closing:
+            return False
         for card in self.cards.values():
             card.refresh()
         return True
@@ -357,6 +376,43 @@ class DevPanelWindow(Adw.ApplicationWindow):
         if started:
             self.toast(f"{started} serviço(s) iniciado(s).")
 
+    def _on_recover(self, *_):
+        count = self._recover_running(quiet=False)
+        if not count and not self._any_running():
+            self.toast("Nenhum serviço em execução encontrado.")
+
+    def _any_running(self) -> bool:
+        return any(r.status in (STARTING, RUNNING, PAUSED) for r in self.runners.values())
+
+    def _recover_running(self, quiet: bool = True) -> int:
+        active_ids = {
+            sid
+            for sid, runner in self.runners.items()
+            if runner.status in (STARTING, RUNNING, PAUSED, STOPPING)
+        }
+        candidates = [
+            service for service in self.store.services if service.id not in active_ids
+        ]
+        recovered = 0
+        for found in find_running_for_services(candidates):
+            runner = self.runners.get(found["service_id"])
+            if runner is None:
+                continue
+            if runner.adopt(
+                found["pid"],
+                found.get("pgid"),
+                found.get("url"),
+                found.get("started_at"),
+            ):
+                recovered += 1
+        if recovered:
+            if not quiet:
+                self.toast(f"{recovered} serviço(s) reconectado(s).")
+            else:
+                self.toast(f"{recovered} serviço(s) já estavam rodando e foram reconectados.")
+            self._refresh_summary()
+        return recovered
+
     def _on_stop_all(self, *_):
         active = [r for r in self.runners.values() if r.status in ACTIVE]
         for runner in active:
@@ -371,12 +427,14 @@ class DevPanelWindow(Adw.ApplicationWindow):
         editor = ServiceEditor(self, self._create_service)
         editor.present(self)
 
-    def _create_service(self, service: Service) -> None:
+    def _create_service(self, service: Service, notes: str | None = None) -> None:
         if self.store.find_by_path(service.path):
             self.toast("Esse projeto já está no painel.")
             return
         self.store.add(service)
         self._create_card(service)
+        if notes is not None:
+            self._store_notes(service.id, notes)
         self._refresh_summary()
         self.toast(f"“{service.name}” adicionado ao painel.")
 
@@ -389,23 +447,17 @@ class DevPanelWindow(Adw.ApplicationWindow):
         if runner and runner.status in ACTIVE:
             self.toast("Pare o serviço antes de editar.")
             return
-            
-        # Adicionar verificação de senha
-        from ui.dialogs import PasswordDialog
-        def on_auth(success):
-            if success:
-                editor = ServiceEditor(self, self._update_service, service=service)
-                editor.present(self)
-        
-        pwd_dlg = PasswordDialog(self, on_auth)
-        pwd_dlg.present(self)
+        editor = ServiceEditor(self, self._update_service, service=service)
+        editor.present(self)
 
-    def _update_service(self, service: Service) -> None:
+    def _update_service(self, service: Service, notes: str | None = None) -> None:
         other = self.store.find_by_path(service.path)
         if other is not None and other.id != service.id:
             self.toast("Já existe um serviço para essa pasta.")
             return
         self.store.update(service)
+        if notes is not None:
+            self._store_notes(service.id, notes)
         runner = self.runners.get(service.id)
         if runner is not None:
             runner.service = service
@@ -444,6 +496,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
         card = self.cards.pop(service_id, None)
         if card is not None:
             self.list_box.remove(card)
+        self.vault.forget(service_id)
         self.store.remove(service_id)
         self._refresh_summary()
         self.toast("Serviço removido do painel.")
@@ -492,6 +545,63 @@ class DevPanelWindow(Adw.ApplicationWindow):
         Gdk.Display.get_default().get_clipboard().set(command)
         self.toast("Comando copiado.")
 
+    # ------------------------------------------------- segundo plano / cofre
+    def _store_notes(self, service_id: str, notes: str) -> None:
+        try:
+            self.vault.set_notes(service_id, notes)
+        except RuntimeError:
+            self.toast("Desbloqueie as notas antes de salvar credenciais.")
+
+    def _restore_running(self) -> None:
+        entries = load_running()
+        if not entries:
+            return
+        restored = 0
+        kept: list[dict] = []
+        for entry in entries:
+            service_id = str(entry.get("id") or "")
+            service = self.store.get(service_id)
+            runner = self.runners.get(service_id)
+            pid = int(entry.get("pid") or 0)
+            if service is None or runner is None or not pid_alive(pid):
+                continue
+            fingerprint = str(entry.get("cmdline") or "")
+            if fingerprint and read_cmdline(pid) != fingerprint:
+                continue
+            if runner.adopt(
+                pid,
+                entry.get("pgid"),
+                entry.get("url"),
+                entry.get("started_at"),
+            ):
+                restored += 1
+                kept.append(entry)
+        save_running(kept)
+        if restored:
+            self.toast(f"{restored} serviço(s) reconectado(s) em segundo plano.")
+            self._refresh_summary()
+
+    def _running_snapshot(self) -> list[dict]:
+        entries: list[dict] = []
+        for service_id, runner in self.runners.items():
+            if runner.status not in (STARTING, RUNNING, PAUSED):
+                continue
+            pid = runner.pid
+            if not pid:
+                continue
+            entries.append(
+                {
+                    "id": service_id,
+                    "pid": pid,
+                    "pgid": runner.pgid or pid,
+                    "port": npm.port_from_url(runner.url) or runner.service.port,
+                    "url": runner.url,
+                    "started_at": runner.started_at,
+                    "cmdline": read_cmdline(pid),
+                }
+            )
+        return entries
+
     # ----------------------------------------------------------------- sobre
     def _on_about(self, *_):
         about = Adw.AboutWindow(
@@ -515,6 +625,7 @@ class DevPanelWindow(Adw.ApplicationWindow):
             return False
         active = [r for r in self.runners.values() if r.status in ACTIVE]
         if not active:
+            clear_running()
             return False
 
         alert = Adw.AlertDialog(
@@ -542,6 +653,13 @@ class DevPanelWindow(Adw.ApplicationWindow):
             for runner in list(self.runners.values()):
                 if runner.status in ACTIVE:
                     runner.shutdown()
+            clear_running()
+        else:
+            snapshot = self._running_snapshot()
+            if snapshot:
+                save_running(snapshot)
+            else:
+                clear_running()
         GLib.idle_add(self.destroy)
 
 

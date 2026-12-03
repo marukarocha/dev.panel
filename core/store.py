@@ -42,11 +42,15 @@ class Service:
     args: str = ""
     kind: str = "npm"
     command: str = ""
+    # Notas/credenciais NÃO são persistidas aqui: ficam cifradas no cofre
+    # (core/vault.py). O campo serve só de transporte entre editor e janela.
     notes: str = ""
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("notes", None)
+        return data
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Service":
@@ -59,7 +63,6 @@ class Service:
             args=str(data.get("args") or ""),
             kind=str(data.get("kind") or "npm"),
             command=str(data.get("command") or ""),
-            notes=str(data.get("notes") or ""),
             created_at=float(data.get("created_at") or time.time()),
         )
 

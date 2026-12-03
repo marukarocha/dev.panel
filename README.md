@@ -22,6 +22,10 @@ uma janela só, com visual Adwaita.
   detecta o gerenciador e sugere nome/porta.
 - **Comando personalizado**: controla qualquer processo (CLIs, servidores que não são
   npm) com pasta de trabalho, porta opcional e os mesmos botões de iniciar/pausar.
+- **Notas e credenciais** por projeto (senhas de banco, chaves de API), cifradas com
+  uma senha do DevPanel e exigidas sempre que você for ver ou editar esse conteúdo.
+- **Reconexão de serviços**: ao reabrir o painel, servidores que continuaram rodando
+  são reconhecidos pelo PID ou pela porta e reaparecem como "No ar" em segundo plano.
 - **Criar do zero**: gera um projeto Node mínimo (`package.json`, `server.js`,
   `page.html`) já registrado no painel, sem dependências e sem internet.
 - **Detectar projetos**: varre uma pasta (até 3 níveis, ignorando `node_modules` e
@@ -31,6 +35,8 @@ uma janela só, com visual Adwaita.
 
 ![Adicionar projeto](screenshots/editor.png)
 
+![Notas protegidas](screenshots/notes.png)
+
 ![Detectar projetos](screenshots/detect.png)
 
 ## Requisitos
@@ -38,11 +44,13 @@ uma janela só, com visual Adwaita.
 - Linux com GTK 4.14+ e libadwaita 1.5+ (Ubuntu 24.04+, Fedora 40+, etc.)
 - Python 3.10+ com PyGObject (`python3-gi`)
 - Node.js + npm (pnpm/yarn/bun também funcionam se o projeto usar)
+- `cryptography` (para as notas cifradas; sem ela o resto do painel funciona, mas as
+  notas ficam indisponíveis)
 
 No Ubuntu/Debian:
 
 ```bash
-sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-cryptography
 ```
 
 ## Rodar
@@ -73,6 +81,30 @@ Depois é só procurar por **DevPanel** no menu ou rodar `devpanel`.
    navegador e o console (`>_`). O menu `⋮` tem editar, copiar comando e remover.
 
 Atalhos: `Ctrl+N` novo serviço · `Ctrl+D` detectar · `Ctrl+Q` sair.
+
+### Notas e credenciais
+
+![Criar a senha do cofre](screenshots/password.png)
+
+Na aba **Notas** de cada serviço você guarda senhas de banco, chaves de API e
+anotações. O conteúdo é cifrado (Fernet + PBKDF2) em `~/.config/vertica-devpanel/vault.json`
+com permissões `600` — ele não aparece no `services.json` nem em texto puro.
+
+- Na primeira vez, o painel pede para **criar uma senha** (mínimo 6 caracteres).
+- Para ver ou editar as notas depois, é preciso **desbloquear** com essa senha.
+- Fechar o editor bloqueia o cofre de novo; o botão **Bloquear** faz o mesmo na hora.
+- **Não há recuperação**: sem a senha, as notas ficam inacessíveis.
+
+### Serviços que continuam rodando
+
+Ao sair escolhendo **deixar rodando**, o painel grava PID/grupo/URL em
+`~/.config/vertica-devpanel/running.json` e, na próxima abertura, reconecta esses
+processos. Mesmo sem esse arquivo, ele varre os servidores que estão escutando portas
+e cujas pastas coincidem com os projetos cadastrados — é o que faz o cartão voltar
+como **No ar** com a marca **em segundo plano**. Pausar, retomar e parar funcionam
+nesses processos também; parar encerra o servidor que já estava rodando.
+
+![Serviços reconectados](screenshots/recover.png)
 
 ### Exemplo: DeepSeek Harness (DSH)
 
@@ -119,7 +151,10 @@ devpanel/
 │   ├── npm.py           # npm/pnpm/yarn/bun, scripts, URLs, portas
 │   ├── runner.py        # ciclo de vida do processo (start/pause/stop)
 │   ├── discover.py      # varredura de projetos
-│   └── scaffold.py      # criação de projeto Node mínimo
+│   ├── scaffold.py      # criação de projeto Node mínimo
+│   ├── vault.py         # notas cifradas (senha do DevPanel)
+│   ├── state.py         # serviços que continuam em segundo plano
+│   └── procs.py         # reconexão por porta/PID
 ├── ui/
 │   ├── app.py           # aplicação Adw
 │   ├── window.py        # janela principal e ações

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -14,9 +15,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core import npm  # noqa: E402
 from core.discover import scan_projects  # noqa: E402
+from core.procs import find_running_for_services, listening_servers  # noqa: E402
 from core.runner import FAILED, PAUSED, RUNNING, STOPPED, ServiceRunner  # noqa: E402
 from core.scaffold import create_node_project  # noqa: E402
+from core.state import (  # noqa: E402
+    clear_running,
+    load_running,
+    pid_alive,
+    read_cmdline,
+    save_running,
+)
 from core.store import Service, Store  # noqa: E402
+from core.vault import Vault  # noqa: E402
 
 
 class StoreTests(unittest.TestCase):
@@ -282,3 +292,176 @@ class RunnerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class VaultTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devpanel-vault-")
+        self.path = os.path.join(self.tmp, "vault.json")
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_create_unlock_and_notes(self):
+        vault = Vault(self.path)
+        self.assertFalse(vault.exists)
+        vault.create("segredo1")
+        self.assertTrue(vault.exists)
+        self.assertTrue(vault.unlocked)
+        vault.set_notes("svc1", "senha do banco: 123456")
+        self.assertEqual(vault.get_notes("svc1"), "senha do banco: 123456")
+
+        with open(self.path, encoding="utf-8") as fh:
+            raw = fh.read()
+        self.assertNotIn("senha do banco", raw)
+        self.assertEqual(oct(os.stat(self.path).st_mode)[-3:], "600")
+
+        vault.lock()
+        with self.assertRaises(RuntimeError):
+            vault.get_notes("svc1")
+
+        reopened = Vault(self.path)
+        self.assertFalse(reopened.unlock("errada"))
+        self.assertTrue(reopened.unlock("segredo1"))
+        self.assertEqual(reopened.get_notes("svc1"), "senha do banco: 123456")
+
+    def test_min_password_and_forget(self):
+        vault = Vault(self.path)
+        with self.assertRaises(ValueError):
+            vault.create("123")
+        vault.create("segredo1")
+        vault.set_notes("svc1", "x")
+        self.assertTrue(vault.has_notes("svc1"))
+        vault.forget("svc1")
+        self.assertFalse(vault.has_notes("svc1"))
+        self.assertEqual(vault.get_notes("svc1"), "")
+
+    def test_notes_are_not_in_services_json(self):
+        path = os.path.join(self.tmp, "services.json")
+        store = Store(path)
+        store.add(
+            Service(
+                name="Com senha",
+                path=self.tmp,
+                notes="postgres://user:pass@host/db",
+            )
+        )
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read()
+        self.assertNotIn("postgres://", raw)
+        self.assertNotIn("notes", raw)
+        self.assertEqual(Store(path).load()[0].notes, "")
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devpanel-state-")
+        self.previous = os.environ.get("DEVPANEL_CONFIG_DIR")
+        os.environ["DEVPANEL_CONFIG_DIR"] = self.tmp
+
+    def tearDown(self):
+        if self.previous is None:
+            os.environ.pop("DEVPANEL_CONFIG_DIR", None)
+        else:
+            os.environ["DEVPANEL_CONFIG_DIR"] = self.previous
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_roundtrip(self):
+        entries = [{"id": "a", "pid": 123, "pgid": 123, "url": "http://x"}]
+        save_running(entries)
+        self.assertEqual(load_running(), entries)
+        clear_running()
+        self.assertEqual(load_running(), [])
+
+    def test_pid_helpers(self):
+        self.assertTrue(pid_alive(os.getpid()))
+        self.assertFalse(pid_alive(999_999_999))
+        self.assertIn("python", read_cmdline(os.getpid()))
+
+
+class ExternalRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devpanel-ext-")
+        self.port = _free_port()
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(self.port), "--bind", "127.0.0.1"],
+            cwd=self.tmp,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 8
+        while time.time() < deadline and not npm.port_in_use(self.port):
+            time.sleep(0.1)
+        self.service = Service(name="Externo", path=self.tmp)
+        self.runner = ServiceRunner(self.service, lambda kind, payload: None)
+
+    def tearDown(self):
+        try:
+            os.killpg(self.proc.pid, 9)
+        except ProcessLookupError:
+            pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_adopt_pause_resume_stop(self):
+        self.assertTrue(
+            self.runner.adopt(
+                self.proc.pid,
+                self.proc.pid,
+                f"http://127.0.0.1:{self.port}",
+                time.time(),
+            )
+        )
+        self.assertTrue(self.runner.external)
+        self.assertEqual(self.runner.status, RUNNING)
+        self.assertTrue(self.runner.pause())
+        self.assertEqual(self.runner.status, PAUSED)
+        self.assertTrue(self.runner.resume())
+        self.assertTrue(self.runner.stop(wait=True))
+        self.assertEqual(self.runner.status, STOPPED)
+        self.proc.wait(timeout=5)
+
+    def test_adopt_dead_pid_fails(self):
+        self.assertFalse(self.runner.adopt(999_999_999))
+
+
+class ProcsTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="devpanel-procs-")
+        self.port = _free_port()
+        self.proc = subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(self.port), "--bind", "127.0.0.1"],
+            cwd=self.tmp,
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        deadline = time.time() + 8
+        while time.time() < deadline and not npm.port_in_use(self.port):
+            time.sleep(0.1)
+
+    def tearDown(self):
+        try:
+            os.killpg(self.proc.pid, 9)
+        except ProcessLookupError:
+            pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_finds_listener_by_project_folder(self):
+        servers = listening_servers()
+        self.assertTrue(any(item["pid"] == self.proc.pid for item in servers))
+        service = Service(name="x", path=self.tmp)
+        found = find_running_for_services([service])
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["service_id"], service.id)
+        self.assertEqual(found[0]["pid"], self.proc.pid)
+        self.assertEqual(found[0]["port"], self.port)
+        self.assertTrue(found[0]["url"].startswith("http://127.0.0.1:"))
+
+
+def _free_port() -> int:
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]

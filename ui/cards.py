@@ -413,6 +413,8 @@ class ServiceCard(Gtk.Box):
 
         if status in (RUNNING, PAUSED) and runner.started_at:
             bits.append(f"há {human_duration(GLib.get_real_time() / 1_000_000 - runner.started_at)}")
+        if runner.external and status in (RUNNING, PAUSED):
+            bits.append("em segundo plano")
         if status == FAILED and runner.exit_code is not None:
             bits.append(f"código {runner.exit_code}")
         return "  ·  ".join(bits)

@@ -12,6 +12,7 @@ from collections import deque
 from typing import Callable
 
 from . import npm
+from .state import pid_alive
 
 STOPPED = "stopped"
 STARTING = "starting"
@@ -39,6 +40,8 @@ class ServiceRunner:
         self._exit_code: int | None = None
         self._log: deque[str] = deque(maxlen=max_lines)
         self._ready_timer: threading.Timer | None = None
+        self._external_pid: int | None = None
+        self._external_pgid: int | None = None
 
     # ------------------------------------------------------------------ estado
     @property
@@ -64,7 +67,22 @@ class ServiceRunner:
     @property
     def pid(self) -> int | None:
         with self._lock:
-            return self._proc.pid if self._proc else None
+            if self._proc is not None:
+                return self._proc.pid
+            return self._external_pid
+
+    @property
+    def pgid(self) -> int | None:
+        with self._lock:
+            if self._proc is not None:
+                return self._proc.pid
+            return self._external_pgid
+
+    @property
+    def external(self) -> bool:
+        """True quando o processo foi herdado de uma sessão anterior."""
+        with self._lock:
+            return self._external_pid is not None
 
     def log_text(self) -> str:
         with self._lock:
@@ -92,7 +110,7 @@ class ServiceRunner:
     def start(self) -> str | None:
         """Inicia o serviço. Retorna mensagem de erro ou None."""
         with self._lock:
-            if self._proc is not None:
+            if self._proc is not None or self._external_pid is not None:
                 return "Este serviço já está em execução."
             service = self.service
 
@@ -244,13 +262,13 @@ class ServiceRunner:
 
     def pause(self) -> bool:
         with self._lock:
-            proc = self._proc
-            if proc is None or self._paused or self._status not in (STARTING, RUNNING):
+            pid = self._proc.pid if self._proc else self._external_pid
+            if pid is None or self._paused or self._status not in (STARTING, RUNNING):
                 return False
             self._paused = True
             self._status = PAUSED
         try:
-            os.killpg(proc.pid, signal.SIGSTOP)
+            os.killpg(pid, signal.SIGSTOP)
         except ProcessLookupError:
             with self._lock:
                 self._paused = False
@@ -263,13 +281,13 @@ class ServiceRunner:
 
     def resume(self) -> bool:
         with self._lock:
-            proc = self._proc
-            if proc is None or not self._paused:
+            pid = self._proc.pid if self._proc else self._external_pid
+            if pid is None or not self._paused:
                 return False
             self._paused = False
             self._status = RUNNING
         try:
-            os.killpg(proc.pid, signal.SIGCONT)
+            os.killpg(pid, signal.SIGCONT)
         except ProcessLookupError:
             with self._lock:
                 self._paused = False
@@ -283,34 +301,69 @@ class ServiceRunner:
     def stop(self, wait: bool = False, timeout: float = 6.0) -> bool:
         with self._lock:
             proc = self._proc
-            if proc is None:
+            external = self._external_pid
+            if proc is None and external is None:
                 return False
-            self._gen += 1
+            if proc is not None:
+                self._gen += 1
             was_paused = self._paused
             self._paused = False
             self._status = STOPPING
+            ext_pgid = self._external_pgid or external
             if self._ready_timer:
                 self._ready_timer.cancel()
                 self._ready_timer = None
         self._safe_emit("status", STOPPING)
         self._append_log("■  Parando serviço…")
 
-        def signal_process():
+        if proc is None:
+            try:
+                if was_paused:
+                    os.killpg(ext_pgid, signal.SIGCONT)
+                os.killpg(ext_pgid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            reaper = threading.Thread(
+                target=self._reap_external,
+                args=(external, ext_pgid, timeout),
+                daemon=True,
+                name="reap-external",
+            )
+        else:
             try:
                 if was_paused:
                     os.killpg(proc.pid, signal.SIGCONT)
                 os.killpg(proc.pid, signal.SIGTERM)
             except ProcessLookupError:
                 pass
-
-        signal_process()
-        reaper = threading.Thread(
-            target=self._reap, args=(proc, timeout), daemon=True, name="reap"
-        )
+            reaper = threading.Thread(
+                target=self._reap, args=(proc, timeout), daemon=True, name="reap"
+            )
         reaper.start()
         if wait:
             reaper.join(timeout + 2)
         return True
+
+    def _reap_external(self, pid: int, pgid: int, timeout: float) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline and pid_alive(pid):
+            time.sleep(0.1)
+        if pid_alive(pid):
+            try:
+                os.killpg(pgid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            deadline = time.time() + 3
+            while time.time() < deadline and pid_alive(pid):
+                time.sleep(0.1)
+        with self._lock:
+            if self._external_pid == pid:
+                self._external_pid = None
+                self._external_pgid = None
+                self._paused = False
+                self._status = STOPPED
+        self._append_log("■  Serviço em segundo plano parado.")
+        self._safe_emit("status", STOPPED)
 
     def _reap(self, proc: subprocess.Popen, timeout: float) -> None:
         try:
@@ -337,15 +390,43 @@ class ServiceRunner:
         self.stop(wait=True)
         return self.start()
 
+    def adopt(self, pid: int, pgid: int | None = None, url: str | None = None,
+              started_at: float | None = None) -> bool:
+        """Assume um processo que continuou rodando depois que o painel fechou."""
+        with self._lock:
+            if self._proc is not None or self._external_pid is not None:
+                return False
+            try:
+                pid = int(pid)
+            except (TypeError, ValueError):
+                return False
+            if not pid_alive(pid):
+                return False
+            self._external_pid = pid
+            self._external_pgid = int(pgid or pid)
+            self._status = RUNNING
+            self._url = url or None
+            self._started_at = started_at or time.time()
+            self._paused = False
+            self._exit_code = None
+        self._append_log("↻ Serviço reconectado em segundo plano (logs não disponíveis).")
+        self._safe_emit("status", RUNNING)
+        if self._url:
+            self._safe_emit("url", self._url)
+        return True
+
     def shutdown(self) -> None:
         """Encerra sem esperar (usado ao fechar o app)."""
         with self._lock:
             proc = self._proc
-        if proc is None:
+            external = self._external_pid
+            pgid = self._external_pgid or external
+        pid = proc.pid if proc is not None else external
+        if pid is None:
             return
         try:
             if self._paused:
-                os.killpg(proc.pid, signal.SIGCONT)
-            os.killpg(proc.pid, signal.SIGTERM)
+                os.killpg(pgid, signal.SIGCONT)
+            os.killpg(pid if proc is not None else pgid, signal.SIGTERM)
         except ProcessLookupError:
             pass
