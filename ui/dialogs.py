@@ -64,6 +64,12 @@ class ServiceEditor(Adw.Dialog):
                 "Comando",
                 "utilities-terminal-symbolic",
             )
+            self.stack.add_titled_with_icon(
+                self._build_notes_page(),
+                "notes",
+                "Notas",
+                "document-edit-symbolic",
+            )
             header.set_title_widget(Adw.WindowTitle(title="Editar serviço"))
         else:
             self.stack.add_titled_with_icon(
@@ -71,6 +77,12 @@ class ServiceEditor(Adw.Dialog):
                 "existing",
                 "Projeto existente",
                 "folder-symbolic",
+            )
+            self.stack.add_titled_with_icon(
+                self._build_notes_page(),
+                "notes",
+                "Notas",
+                "document-edit-symbolic",
             )
             if service is None:
                 self.stack.add_titled_with_icon(
@@ -276,6 +288,14 @@ class ServiceEditor(Adw.Dialog):
         self.create_hint.set_subtitle(text)
 
     # --------------------------------------------------------------- comando
+    def _build_notes_page(self) -> Gtk.Widget:
+        page = Adw.PreferencesPage()
+        group = Adw.PreferencesGroup(title="Notas e Credenciais")
+        self.notes_row = Adw.EntryRow(title="Notas/Senhas")
+        group.add(self.notes_row)
+        page.add(group)
+        return page
+
     def _build_command_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
@@ -407,6 +427,7 @@ class ServiceEditor(Adw.Dialog):
                 script=script,
                 port=int(self.port_row.get_value()),
                 args=self.args_row.get_text().strip(),
+                notes=self.notes_row.get_text().strip(),
                 created_at=self.service.created_at,
             )
         else:

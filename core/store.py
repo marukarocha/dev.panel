@@ -42,6 +42,7 @@ class Service:
     args: str = ""
     kind: str = "npm"
     command: str = ""
+    notes: str = ""
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -58,6 +59,7 @@ class Service:
             args=str(data.get("args") or ""),
             kind=str(data.get("kind") or "npm"),
             command=str(data.get("command") or ""),
+            notes=str(data.get("notes") or ""),
             created_at=float(data.get("created_at") or time.time()),
         )
 
