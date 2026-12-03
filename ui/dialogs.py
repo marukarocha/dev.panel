@@ -610,3 +610,30 @@ class DetectDialog(Adw.Dialog):
             return
         self.on_add(services)
         self.close()
+
+class PasswordDialog(Adw.Dialog):
+    def __init__(self, parent, callback):
+        super().__init__(transient_for=parent, modal=True)
+        self.set_title("Confirmação de Senha")
+        self.callback = callback
+        
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+        box.append(Gtk.Label(label="Digite a senha para continuar:"))
+        
+        self.entry = Adw.PasswordEntryRow(title="Senha")
+        box.append(self.entry)
+        
+        btn = Gtk.Button(label="Confirmar", css_classes=["suggested-action"])
+        btn.connect("clicked", self._on_confirm)
+        box.append(btn)
+        
+        self.set_child(box)
+
+    def _on_confirm(self, _):
+        # Aqui você implementaria a validação real (ex: comparar com um hash)
+        password = self.entry.get_text()
+        if password == "1234": # Exemplo simples, deve ser melhorado
+            self.callback(True)
+            self.close()
+        else:
+            self.entry.add_css_class("error")

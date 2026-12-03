@@ -389,8 +389,16 @@ class DevPanelWindow(Adw.ApplicationWindow):
         if runner and runner.status in ACTIVE:
             self.toast("Pare o serviço antes de editar.")
             return
-        editor = ServiceEditor(self, self._update_service, service=service)
-        editor.present(self)
+            
+        # Adicionar verificação de senha
+        from ui.dialogs import PasswordDialog
+        def on_auth(success):
+            if success:
+                editor = ServiceEditor(self, self._update_service, service=service)
+                editor.present(self)
+        
+        pwd_dlg = PasswordDialog(self, on_auth)
+        pwd_dlg.present(self)
 
     def _update_service(self, service: Service) -> None:
         other = self.store.find_by_path(service.path)
